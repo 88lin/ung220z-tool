@@ -128,3 +128,44 @@ class AuditTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class E8cTests(unittest.TestCase):
+    """issue #64：华为 e8-c 平台（HN8141N）的登录差异。"""
+
+    def _pages(self, submit):
+        form = "SubmitType=Login" if submit else ""
+        return {
+            "/": "<form>%s</form>" % form,
+            "/asp/GetRandCount.asp": "4f1e900a" * 5,      # 40 位十六进制
+            "/login.cgi": "Waiting... top.location.replace('/')",
+            "/CustomApp/index.asp": "<html>设备信息</html>" * 100,
+        }
+
+    def test_cookie_carries_submit_type_login_for_e8c(self):
+        w = make(self._pages(True))
+        self.assertEqual(w.login("useradmin", "pw", "/"), "ok")
+        vals = [c.value for c in w.http.cj if c.name == "Cookie"]
+        self.assertTrue(any("SubmitType=Login" in v for v in vals), vals)
+
+    def test_cookie_without_submit_type_for_wo37(self):
+        w = make(self._pages(False))
+        vals_after = []
+        w._set_login_cookies()
+        vals_after = [c.value for c in w.http.cj if c.name == "Cookie"]
+        self.assertEqual(vals_after, ["body:Language:chinese:id=-1"])
+
+    def test_logged_in_detected_via_customapp_index(self):
+        w = make({"/CustomApp/index.asp": "<html>设备信息</html>" * 100})
+        self.assertTrue(w._logged_in())
+
+    def test_hex_token_kept_as_is(self):
+        token = "4f1e900a" * 5
+        w = make({"/asp/GetRandCount.asp": token})
+        self.assertEqual(w._token(), token)
+
+    def test_telnet_shell_returns_none_when_port_closed(self):
+        from unittest import mock
+        import ontkit.huawei as huawei
+        with mock.patch.object(huawei, "Telnet", side_effect=TimeoutError("closed")):
+            self.assertIsNone(huawei.telnet_shell("192.0.2.1"))

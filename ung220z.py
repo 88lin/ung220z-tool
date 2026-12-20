@@ -621,14 +621,35 @@ def detect_family(ip, timeout=8):
     joined = " ".join(t for _, t in texts)
 
     if "getpage.gch" in joined or "frm_logintoken" in joined:
+        if "sha256" in joined or "userrandomnum" in joined:
+            return "zte", ("中兴 .gch 框架，但 Web 登录已改为 SHA256（issue #71）；"
+                           "旧 base64 登录与 telnet.gch 可能已失效")
         return "zte", "中兴 .gch 框架"
     if "fiberhome" in joined or "telnetenable.cgi" in joined:
         return "fiberhome", "烽火 FiberHome"
     if "boaform" in joined or "webcmcc" in joined:
         return "hsan", "九联 HSAN webcmcc"
+    # 烽火联通 CU 平台：/cgi-bin/ajax 后端（issue #46），页面无 fiberhome 字样
+    if 80 in ports:
+        try:
+            from ontkit import fiberhome_cu as _fhcu
+            _hit, _model, _sid = _fhcu.probe_ajax(ip, 80, timeout)
+            if _hit:
+                return "fiberhome_cu", "烽火联通 CU 平台（/cgi-bin/ajax）%s" % (_model or "")
+        except Exception:
+            pass
     if "ssmp" in joined or "cu.html" in joined:
         return "huawei", "华为 ssmp / CtcApp"
     if "cgi-bin/luci" in joined and 8080 in ports:
+        # 80 是电信门户壳时，8080 可能是华为 e8-c（issue #64）；用 hex token 判定
+        try:
+            _st, _body = http_post("http://%s:8080/asp/GetRandCount.asp" % ip, "",
+                                   timeout=timeout)
+            _tok = re.sub(r"\s+", "", (_body or "").lstrip("\ufeff"))
+            if _st == 200 and re.fullmatch(r"[0-9A-Fa-f]{8,256}", _tok or ""):
+                return "huawei", "华为 e8-c 原生界面在 8080（80 是电信门户）"
+        except Exception:
+            pass
         return "zte", "天翼网关 LuCI，原生界面在 8080"
     return "unknown", "未匹配已知框架"
 
@@ -656,6 +677,41 @@ def run_fiberhome(ip, a):
         log("DATA", "超管账号 %s / %s" % (name or "telecomadmin", pwd))
         return 0
     return 4
+
+
+def run_fiberhome_cu(ip, a):
+    """烽火联通 CU 平台（/cgi-bin/ajax 后端，issue #46）：只读。"""
+    try:
+        from ontkit import fiberhome_cu
+    except ImportError:
+        log("WARN", "缺少 ontkit 目录，无法处理烽火 CU 设备")
+        return 8
+    user = (a.user or "").strip() or input("② 用户名 [user]: ").strip() or "user"
+    if a.password:
+        pw = a.password.rstrip("\r\n")
+    else:
+        print("③ 密码（输入时不显示）", flush=True)
+        try:
+            if sys.stdin.isatty():
+                pw = getpass.getpass("   密码: ").rstrip("\r\n")
+            else:
+                pw = input("   密码: ").rstrip("\r\n")
+        except (EOFError, KeyboardInterrupt):
+            pw = ""
+    if not pw:
+        log("WARN", "未提供密码，退出")
+        return 1
+    log("INFO", "使用烽火联通 CU 引擎（/cgi-bin/ajax，只读）")
+    try:
+        res = fiberhome_cu.CuAjax(ip, 80, a.timeout).run(user, pw)
+    except Exception as e:
+        log("WARN", "CU 流程异常：%s" % e)
+        return 1
+    if not res.get("ok"):
+        log("WARN", "CU 登录未成功：%s" % res.get("reason"))
+        return 4
+    log("HINT", "该后端暂未找到读取超管口令的接口；以上仅超管账号名与 WAN 账号（issue #46）")
+    return 0
 
 
 def run_huawei(ip, a):
@@ -793,6 +849,8 @@ def main():
 
         if fam == "fiberhome":
             return run_fiberhome(ip, a)
+        if fam == "fiberhome_cu":
+            return run_fiberhome_cu(ip, a)
         if fam == "huawei":
             return run_huawei(ip, a)
         if fam == "hsan":
@@ -800,6 +858,9 @@ def main():
 
         # ── 中兴 .gch：继续原有流程 ──
         log("INFO", "使用中兴 .gch 引擎")
+        if "SHA256" in (detail or ""):
+            log("WARN", "该固件 Web 登录为 SHA256 加盐（issue #71）；"
+                        "旧 base64 流程与 telnet.gch 可能已不可用")
         user = (a.user or "").strip() or input("② 用户名 [user]: ").strip() or "user"
 
         if a.password:

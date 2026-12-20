@@ -25,10 +25,20 @@ WO-37 / OptiXstar V175（V5R023C10S330，CfgFtWord=HLJCU）实测补充：
   * 失败 3 次即锁定（`errloginlockNum=3`）。因此默认口令表改为显式
     `--try-defaults` 才执行，`--enable-telnet` 也改为显式开关。
   * `x.X_HW_Token` 是 **40 位十六进制**（如 4f1e900a…），不是纯数字；
-    早期实现按 `\D` 过滤会删掉字母，导致登录必失败。
+    早期实现按 `\\D` 过滤会删掉字母，导致登录必失败。
   * 登录页 JS 提交前会写 `Cookie=body:Language:chinese:id=-1` 和
     `MenuJumpIndex=0`，服务端会校验，脚本必须一并带上。
   * `--audit` 只读枚举登录后的菜单/页面，不写入任何设置。
+
+e8-c 平台（HN8141N，V5.25.C00S112，issue #64）实测补充：
+  * 80 是电信天翼门户（LuCI 壳），**8080 才是华为原生 e8-c 界面**；
+    probe 看到 LuCI 就把方向指到中兴是错的，要探 8080 的
+    `POST /asp/GetRandCount.asp` 是否返回十六进制 token。
+  * `login.cgi` 必须带 `Cookie=body:Language:chinese:SubmitType=Login:id=-1`，
+    缺了只回 `Waiting...`，不建立会话（WO-37 不需要这一段）。
+  * `/CtcApp/preindex.asp`、`/html/ssmp/common/status.asp` 在 e8-c 上都是 404，
+    应看 `/CustomApp/index.asp`、`/frame.asp`。
+  * 普通账号 useradmin 能登录，但菜单里没有 Telnet 开关；开 Telnet 需超密。
 """
 import base64
 import http.cookiejar
@@ -62,6 +72,7 @@ LOGIN_PROBES = (
     "/index.asp",
     "/frame.asp",
     "/html/ssmp/deviceinfo/cudeviceinfo.asp",
+    "/CustomApp/index.asp",        # e8-c 平台（HN8141N，issue #64）
 )
 
 WAITING_MARKERS = ("Waiting...", "top.location.replace('/')")
@@ -190,10 +201,17 @@ class HuaweiWeb:
             log("DEBUG", "GetRandCount 失败: %s" % e)
         return ""
 
-    def _set_login_cookies(self, language="chinese"):
-        """登录页 JS 在提交前写入 Cookie 与 MenuJumpIndex，服务端会校验。"""
+    def _set_login_cookies(self, language="chinese", submit_login=False):
+        """登录页 JS 在提交前写入 Cookie 与 MenuJumpIndex，服务端会校验。
+
+        e8-c 平台（HN8141N，issue #64）必须带 `SubmitType=Login`，否则
+        `login.cgi` 只回 Waiting... 且不建立会话；WO-37 则不带。
+        由登录页 JS 里是否出现 SubmitType=Login 决定。
+        """
+        cookie_val = "body:Language:%s%s:id=-1" % (
+            language, ":SubmitType=Login" if submit_login else "")
         for name, value in (
-            ("Cookie", "body:Language:%s:id=-1" % language),
+            ("Cookie", cookie_val),
             ("MenuJumpIndex", "0"),
         ):
             self.http.cj.set_cookie(http.cookiejar.Cookie(
@@ -206,11 +224,13 @@ class HuaweiWeb:
     def login(self, user, pw, entry="/cu.html"):
         """返回 ok / denied_entry / bad / unknown。"""
         # 先访问对应入口页，建立会话上下文（/cu.html 与 / 的账号域不同）
+        page = ""
         try:
-            self.http.get(entry)
+            page, _st = self.http.get(entry)
         except Exception:
             pass
-        self._set_login_cookies()
+        # e8-c 的登录页 JS 带 SubmitType=Login；WO-37 不带
+        self._set_login_cookies(submit_login="SubmitType=Login" in (page or ""))
         token = self._token()
         data = {
             "UserName": user,
@@ -329,7 +349,11 @@ class HuaweiWeb:
 
 
 def telnet_shell(host, user="root", passwords=("adminHW", "admin", "root"), port=23):
-    t = Telnet(host, port)
+    try:
+        t = Telnet(host, port)
+    except Exception as e:
+        log("WARN", "Telnet %s:%d 连接失败：%s" % (host, port, e))
+        return None
     for pw in passwords:
         if t.login(user, [pw]):
             log("AUTH", "Telnet %s/%s 登录成功" % (user, pw))

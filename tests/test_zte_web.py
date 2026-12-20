@@ -38,3 +38,61 @@ class DecryptConfigTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Sha256LoginTests(unittest.TestCase):
+    """issue #71：中兴新固件（F7615UV3b-G-C）的 SHA256 登录页识别。"""
+
+    PAGE = ('<script src="/js/sha256.min.js"></script>'
+            '<script>UserRandomNum = "12345678";</script>'
+            '<input id="Frm_Loginchecktoken" value="abc123">')
+
+    def test_detects_sha256_page(self):
+        self.assertTrue(zte_web.ZteWeb.is_sha256_login(self.PAGE))
+        self.assertFalse(zte_web.ZteWeb.is_sha256_login("<form>Frm_Logintoken</form>"))
+
+    def test_extracts_random_and_checktoken(self):
+        w = zte_web.ZteWeb("192.0.2.1")
+        rnd, tok = w._sha256_payload(self.PAGE)
+        self.assertEqual(rnd, "12345678")
+
+    def test_login_uses_sha256_digest_when_page_is_new(self):
+        import hashlib
+
+        page = self.PAGE
+
+        class FakeHttp:
+            def __init__(self):
+                self.sent = None
+
+            def get(self, path, raw=False):
+                return page, 200
+
+            def post_form(self, path, data):
+                self.sent = data
+                return "ok", 200
+
+        w = zte_web.ZteWeb("192.0.2.1", user="user", password="secret")
+        w.http = FakeHttp()
+        w.login()
+        expected = hashlib.sha256(("secret" + "12345678").encode()).hexdigest()
+        self.assertEqual(w.http.sent["logincode"], expected)
+
+    def test_legacy_login_still_uses_base64(self):
+        import base64
+
+        class FakeHttp:
+            def __init__(self):
+                self.sent = None
+
+            def get(self, path, raw=False):
+                return '<input id="Frm_Logintoken" value="7">', 200
+
+            def post_form(self, path, data):
+                self.sent = data
+                return "ok", 200
+
+        w = zte_web.ZteWeb("192.0.2.1", user="user", password="secret")
+        w.http = FakeHttp()
+        w.login()
+        self.assertEqual(w.http.sent["logincode"], base64.b64encode(b"secret").decode())

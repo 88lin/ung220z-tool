@@ -68,6 +68,18 @@ def cmd_probe(a):
         if "mini web server" in low and "zte" in low:
             verdict.append("zte(mini)")
             log("DATA", "  特征：中兴 Mini web server（可能无 telnet.gch）")
+        # 烽火联通 CU 平台：/cgi-bin/ajax?ajaxmethod=get_login_user 返回 sessionid + ModelName
+        if port == 80:
+            try:
+                from . import fiberhome_cu
+                hit, model, _sid = fiberhome_cu.probe_ajax(a.host, 80)
+                if hit:
+                    verdict.append("fiberhome-cu")
+                    log("DATA", "  特征：烽火联通 CU 平台（/cgi-bin/ajax，ModelName=%s）"
+                        % (model or "?"))
+            except Exception:
+                pass
+
         try:
             wf, wst = h.post("/webFac", "SendSq.gch", raw=False)
             wf = (wf or "").strip()
@@ -91,9 +103,29 @@ def cmd_probe(a):
     elif any("huawei" in v for v in verdict):
         family = "huawei"
     log("INFO", "判定家族：%s" % family)
+    if "fiberhome-cu" in verdict:
+        log("HINT", "这是烽火联通 CU 平台（/cgi-bin/ajax 后端），与 telnetenable.cgi 那套不同：")
+        log("HINT", "  python3 -m ontkit fiberhome-cu -H %s -u user -P '贴纸密码'" % a.host)
+        return 0
     if "luci" in verdict:
-        log("HINT", "这是电信天翼网关的 LuCI 界面，中兴原生界面通常在 :8080：")
-        log("HINT", "  python3 -m ontkit zte -H %s -p 8080 -u useradmin" % a.host)
+        # 80 是电信门户壳时，8080 可能是华为 e8-c（issue #64）
+        e8c = False
+        if 8080 in found:
+            try:
+                from . import huawei
+                hw = huawei.HuaweiWeb(a.host, 8080)
+                body, st = hw.http.post("/asp/GetRandCount.asp", b"")
+                tok = re.sub(r"\s+", "", (body or "").lstrip("\ufeff"))
+                if st == 200 and re.fullmatch(r"[0-9A-Fa-f]{8,256}", tok or ""):
+                    e8c = True
+            except Exception:
+                pass
+        if e8c:
+            log("HINT", "80 是电信门户壳，8080 是华为 e8-c 原生界面（issue #64）：")
+            log("HINT", "  python3 -m ontkit huawei -H %s -p 8080 -u useradmin" % a.host)
+        else:
+            log("HINT", "这是电信天翼网关的 LuCI 界面，中兴原生界面通常在 :8080：")
+            log("HINT", "  python3 -m ontkit zte -H %s -p 8080 -u useradmin" % a.host)
         return 0
     if "zte(mini)" in verdict and family == "unknown":
         log("WARN", "中兴 Mini web server 但没有 .gch 特征，可能是不带 telnet.gch 的定制固件")
@@ -182,6 +214,28 @@ def cmd_fiberhome(a):
         log("INFO", "超管账号：%s  密码：%s" % (name or "telecomadmin", pwd))
         return 0
     return 4
+
+
+# ─────────────────────────── fiberhome-cu ───────────────────────────
+def cmd_fiberhome_cu(a):
+    """烽火联通 CU 平台（/cgi-bin/ajax 后端，issue #46）。"""
+    from . import fiberhome_cu
+
+    password = a.password
+    if not password:
+        if sys.stdin.isatty():
+            password = getpass.getpass("Web 密码: ")
+        else:
+            password = input("Web 密码: ").rstrip("\r\n")
+    c = fiberhome_cu.CuAjax(a.host, a.port)
+    try:
+        res = c.run(a.user, password)
+    except Exception as e:
+        log("WARN", "%s: %s" % (e.__class__.__name__, e))
+        return 1
+    if not res.get("ok"):
+        return 4 if res.get("reason") == "login_failed" else 3
+    return 0
 
 
 # ─────────────────────────── hg6201t ───────────────────────────
@@ -363,6 +417,14 @@ def main(argv=None):
     bg.add_argument("--refresh-backup", dest="backup_choice", action="store_const",
                     const="renew", help="U 盘已有备份时删除并重新备份")
     hg.set_defaults(func=cmd_hg6201t)
+
+    cu = sub.add_parser("fiberhome-cu",
+                        help="烽火联通 CU 平台（/cgi-bin/ajax 后端）：登录并只读读取超管账号名与 WAN 账号")
+    cu.add_argument("-H", "--host", required=True)
+    cu.add_argument("-p", "--port", type=int, default=80)
+    cu.add_argument("-u", "--user", default="user", help="Web 普通账号")
+    cu.add_argument("-P", "--password", default="", help="Web 密码")
+    cu.set_defaults(func=cmd_fiberhome_cu)
 
     h = sub.add_parser("huawei", help="华为系：登录 / 开 Telnet / shell")
     h.add_argument("-H", "--host", required=True)

@@ -5,6 +5,7 @@
 注意：不同厂商默认端口不同（中兴 8080，九联/吉比特多为 80）。
 """
 import base64
+import hashlib
 import html as html_mod
 import re
 
@@ -32,15 +33,49 @@ class ZteWeb:
         m = re.search(r'Frm_Logintoken"\)\.value\s*=\s*"(\d+)"', html)
         return m.group(1) if m else "7"
 
+    @staticmethod
+    def is_sha256_login(html):
+        """issue #71：中兴新固件（F7615UV3b-G-C V3.0.0P1T1）登录改为 SHA256。"""
+        low = (html or "").lower()
+        return ("sha256.min.js" in low or "userrandomnum" in low
+                or "frm_loginchecktoken" in low)
+
+    def _sha256_payload(self, html):
+        """从登录页取 UserRandomNum 与 Frm_Loginchecktoken（取不到则为空）。"""
+        rnd = ""
+        m = re.search(r'UserRandomNum["\']?\s*[=:]\s*["\']?(\d{6,12})', html or "")
+        if m:
+            rnd = m.group(1)
+        tok = ""
+        m = re.search(r'Frm_Loginchecktoken["\']?\)?\.value\s*=\s*["\']([^"\']*)["\']', html or "")
+        if m:
+            tok = m.group(1)
+        return rnd, tok
+
     def login(self):
         html, _ = self.http.get("/")
         token = self._token(html)
-        body, _ = self.http.post_form("/", {
-            "username": self.user,
-            "logincode": base64.b64encode(self.password.encode()).decode(),
-            "textpwd": "", "frashnum": "", "ieversion": "1",
-            "Frm_Logintoken": token, "action": "login",
-        })
+        if self.is_sha256_login(html):
+            rnd, checktok = self._sha256_payload(html)
+            if not rnd:
+                log("WARN", "识别到 SHA256 登录页，但取不到 UserRandomNum；登录大概率失败")
+            digest = hashlib.sha256((self.password + rnd).encode()).hexdigest()
+            log("INFO", "使用 SHA256 登录（sha256(明文+UserRandomNum)，随机数 %s）"
+                % (rnd or "?"))
+            data = {
+                "username": self.user, "logincode": digest, "textpwd": "",
+                "frashnum": "", "ieversion": "1",
+                "Frm_Logintoken": token, "Frm_Loginchecktoken": checktok,
+                "action": "login",
+            }
+        else:
+            data = {
+                "username": self.user,
+                "logincode": base64.b64encode(self.password.encode()).decode(),
+                "textpwd": "", "frashnum": "", "ieversion": "1",
+                "Frm_Logintoken": token, "action": "login",
+            }
+        body, _ = self.http.post_form("/", data)
         if 'name="logincode"' not in body and len(body) > 5000:
             log("AUTH", "%s 登录成功（%s）" % (self.user, self.base))
             return True
