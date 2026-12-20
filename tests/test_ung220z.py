@@ -109,8 +109,20 @@ class DetectFamilyTests(unittest.TestCase):
                           side_effect=lambda ip, p, t=8: p == 80), \
              patch.object(ung220z, "http_get",
                           return_value="<html>中国联通智能网关</html>"), \
+             patch("ontkit.tewa.probe_status", return_value=False), \
              patch("ontkit.fiberhome_cu.probe_ajax",
                    return_value=(True, "HG6142A-C", "S1")):
             fam, detail = ung220z.detect_family("192.0.2.1")
         self.assertEqual(fam, "fiberhome_cu")
         self.assertIn("HG6142A-C", detail)
+
+
+class TewaFamilyTests(unittest.TestCase):
+    def test_tewa_hgs_family(self):
+        with patch.object(ung220z, "probe_port",
+                          side_effect=lambda ip, p, t=8: p == 80), \
+             patch.object(ung220z, "http_get", return_value="<html>hgs</html>"), \
+             patch("ontkit.tewa.probe_status", return_value=True):
+            fam, detail = ung220z.detect_family("192.0.2.1")
+        self.assertEqual(fam, "tewa")
+        self.assertIn("HGS", detail)

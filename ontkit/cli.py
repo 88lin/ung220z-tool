@@ -81,6 +81,16 @@ def cmd_probe(a):
             else:
                 log("DATA", "  页面含 boaform/webcmcc 字样，但 web_gen_dh_key.cgi 无 auc_private，"
                             "不是 HSAN（issue #66 的误判）")
+        # 天邑 TEWA / 移动 HGS：GET /getLogStatus 返回 login/isAdmin 字段
+        if port == 80:
+            try:
+                from . import tewa
+                if tewa.probe_status(a.host, 80):
+                    verdict.append("tewa")
+                    log("DATA", "  特征：天邑 TEWA / 移动 HGS（/getObjs、/getLogStatus）")
+            except Exception:
+                pass
+
         # 烽火联通 CU 平台：/cgi-bin/ajax?ajaxmethod=get_login_user 返回 sessionid + ModelName
         if port == 80:
             try:
@@ -119,6 +129,8 @@ def cmd_probe(a):
         family = "huawei"
     elif any("hsan" in v for v in verdict):
         family = "hsan"
+    elif any(v == "tewa" for v in verdict):
+        family = "tewa"
     log("INFO", "判定家族：%s" % family)
 
     _e8c_cache = {}
@@ -140,6 +152,11 @@ def cmd_probe(a):
         _e8c_cache["v"] = hit
         return hit
 
+    if "tewa" in verdict:
+        log("HINT", "天邑 TEWA / 移动 HGS 平台：先在浏览器用贴纸账号登录，")
+        log("HINT", "  F12 → Application/存储 → Cookies → 复制 token，然后：")
+        log("HINT", "  python3 -m ontkit tewa -H %s --token <token> --enable-telnet" % a.host)
+        return 0
     if "hsan" in verdict:
         log("HINT", "九联 HSAN webcmcc：")
         log("HINT", "  python3 ung953h1.py -i %s" % a.host)
@@ -270,6 +287,31 @@ def cmd_fiberhome_cu(a):
     if not res.get("ok"):
         return 4 if res.get("reason") == "login_failed" else 3
     return 0
+
+
+# ─────────────────────────── tewa ───────────────────────────
+def cmd_tewa(a):
+    """天邑 TEWA / 移动 HGS：getObjs 取 Telnet 凭据 → 开 Telnet → 读 lastgood。"""
+    from . import tewa
+
+    token = (a.token or os.environ.get("TEWA_TOKEN", "")).strip()
+    if not token:
+        log("ERROR", "缺少 token：TEWA/HGS 的登录接口未公开，需先在浏览器登录")
+        log("HINT", "F12 → Application/存储 → Cookies → 复制 token 的值，再传给 --token")
+        return 1
+
+    res = tewa.extract(
+        a.host, token, port=a.port,
+        enable_telnet=a.enable_telnet, restore=not a.no_restore,
+        telnet_port=a.telnet_port, timeout=a.timeout)
+    if res.get("ok"):
+        return 0
+    reason = res.get("reason", "")
+    if reason == "not_logged_in":
+        return 4
+    if reason in ("telnet_disabled", "telnet_login_failed", "set_telnet_failed"):
+        return 3
+    return 1
 
 
 # ─────────────────────────── hg6201t ───────────────────────────
@@ -459,6 +501,20 @@ def main(argv=None):
     cu.add_argument("-u", "--user", default="user", help="Web 普通账号")
     cu.add_argument("-P", "--password", default="", help="Web 密码")
     cu.set_defaults(func=cmd_fiberhome_cu)
+
+    tw = sub.add_parser("tewa",
+                        help="天邑 TEWA / 移动 HGS：getObjs 取 Telnet 凭据、开启 Telnet 并读取超管口令")
+    tw.add_argument("-H", "--host", required=True)
+    tw.add_argument("-p", "--port", type=int, default=80)
+    tw.add_argument("--token", default="",
+                    help="浏览器 Cookie 里的 token（未登录接口未公开；也可用环境变量 TEWA_TOKEN）")
+    tw.add_argument("--enable-telnet", action="store_true",
+                    help="Telnet 关闭时写入 TelnetEnable=1（默认只读）")
+    tw.add_argument("--no-restore", action="store_true",
+                    help="读完后不恢复 TelnetEnable=0（默认恢复）")
+    tw.add_argument("--telnet-port", type=int, default=23)
+    tw.add_argument("--timeout", type=float, default=8.0)
+    tw.set_defaults(func=cmd_tewa)
 
     h = sub.add_parser("huawei", help="华为系：登录 / 开 Telnet / shell")
     h.add_argument("-H", "--host", required=True)

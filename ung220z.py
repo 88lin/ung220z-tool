@@ -637,6 +637,14 @@ def detect_family(ip, timeout=8):
             log("DEBUG", "页面含 boaform/webcmcc 字样，但 web_gen_dh_key.cgi 无 auc_private，不是 HSAN")
         except Exception as e:
             log("DEBUG", "HSAN 探测异常：%s" % e)
+    # 天邑 TEWA / 移动 HGS：GET /getLogStatus 返回 login/isAdmin（issue #51）
+    if 80 in ports:
+        try:
+            from ontkit import tewa as _tewa
+            if _tewa.probe_status(ip, 80, timeout):
+                return "tewa", "天邑 TEWA / 移动 HGS（/getObjs）"
+        except Exception:
+            pass
     # 烽火联通 CU 平台：/cgi-bin/ajax 后端（issue #46），页面无 fiberhome 字样
     if 80 in ports:
         try:
@@ -737,6 +745,31 @@ def _huawei_native_port(ip, timeout=8):
     except Exception:
         pass
     return 80
+
+
+def run_tewa(ip, a):
+    """天邑 TEWA / 移动 HGS（issue #51）：用浏览器 token 读 Telnet 凭据与超管口令。"""
+    try:
+        from ontkit import tewa
+    except ImportError:
+        log("WARN", "缺少 ontkit 目录，无法处理天邑设备")
+        return 8
+    token = (getattr(a, "token", None) or os.environ.get("TEWA_TOKEN", "")).strip()
+    if not token:
+        log("WARN", "TEWA/HGS 的登录接口未公开，无法自动登录")
+        log("HINT", "请先在浏览器用贴纸账号登录，F12 → Application/存储 → Cookies，")
+        log("HINT", "复制 token 的值，然后用 --token <值> 重跑")
+        return 1
+    log("INFO", "使用天邑 TEWA/HGS 引擎（/getObjs）")
+    res = tewa.extract(ip, token, port=80, enable_telnet=True, restore=True,
+                       telnet_port=a.telnet_port, timeout=a.timeout)
+    if res.get("ok"):
+        return 0
+    reason = res.get("reason", "")
+    if reason == "not_logged_in":
+        log("WARN", "token 可能已过期，请在浏览器重新登录后再取一次")
+        return 4
+    return 3
 
 
 def run_huawei(ip, a):
@@ -841,6 +874,8 @@ def main():
     ap.add_argument("--telnet-port", type=int, default=23, help="Telnet 端口，默认 23")
     ap.add_argument("--timeout", type=float, default=8.0, help="网络超时秒数，默认 8")
     ap.add_argument("--unlock", action="store_true", help="Web 被会话锁占住时，重启 httpd 解锁")
+    ap.add_argument("--token", default=None,
+                    help="天邑 TEWA / 移动 HGS：浏览器 Cookie 里的 token（登录接口未公开）")
     a = ap.parse_args()
 
     logfile = "ung220z_%s.log" % time.strftime("%Y%m%d_%H%M%S")
@@ -880,6 +915,8 @@ def main():
             return run_fiberhome(ip, a)
         if fam == "fiberhome_cu":
             return run_fiberhome_cu(ip, a)
+        if fam == "tewa":
+            return run_tewa(ip, a)
         if fam == "huawei":
             return run_huawei(ip, a)
         if fam == "hsan":
