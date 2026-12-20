@@ -68,6 +68,19 @@ def cmd_probe(a):
         if "mini web server" in low and "zte" in low:
             verdict.append("zte(mini)")
             log("DATA", "  特征：中兴 Mini web server（可能无 telnet.gch）")
+        if "boaform" in low or "webcmcc" in low:
+            hit = False
+            try:
+                import ung953h1
+                hit = ung953h1.probe(a.host, timeout=5)
+            except Exception:
+                pass
+            if hit:
+                verdict.append("hsan")
+                log("DATA", "  特征：九联 HSAN webcmcc（web_gen_dh_key.cgi 返回 auc_private）")
+            else:
+                log("DATA", "  页面含 boaform/webcmcc 字样，但 web_gen_dh_key.cgi 无 auc_private，"
+                            "不是 HSAN（issue #66 的误判）")
         # 烽火联通 CU 平台：/cgi-bin/ajax?ajaxmethod=get_login_user 返回 sessionid + ModelName
         if port == 80:
             try:
@@ -102,7 +115,13 @@ def cmd_probe(a):
         family = "zte"
     elif any("huawei" in v for v in verdict):
         family = "huawei"
+    elif any("hsan" in v for v in verdict):
+        family = "hsan"
     log("INFO", "判定家族：%s" % family)
+    if "hsan" in verdict:
+        log("HINT", "九联 HSAN webcmcc：")
+        log("HINT", "  python3 ung953h1.py -i %s" % a.host)
+        return 0
     if "fiberhome-cu" in verdict:
         log("HINT", "这是烽火联通 CU 平台（/cgi-bin/ajax 后端），与 telnetenable.cgi 那套不同：")
         log("HINT", "  python3 -m ontkit fiberhome-cu -H %s -u user -P '贴纸密码'" % a.host)

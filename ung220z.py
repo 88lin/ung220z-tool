@@ -628,7 +628,15 @@ def detect_family(ip, timeout=8):
     if "fiberhome" in joined or "telnetenable.cgi" in joined:
         return "fiberhome", "烽火 FiberHome"
     if "boaform" in joined or "webcmcc" in joined:
-        return "hsan", "九联 HSAN webcmcc"
+        # 仅凭页面字样会误判（如星网锐捷 SG350HXV3，issue #66）；
+        # 真正的 HSAN 会在 web_gen_dh_key.cgi 返回 auc_private
+        try:
+            import ung953h1
+            if ung953h1.probe(ip, timeout):
+                return "hsan", "九联 HSAN webcmcc"
+            log("DEBUG", "页面含 boaform/webcmcc 字样，但 web_gen_dh_key.cgi 无 auc_private，不是 HSAN")
+        except Exception as e:
+            log("DEBUG", "HSAN 探测异常：%s" % e)
     # 烽火联通 CU 平台：/cgi-bin/ajax 后端（issue #46），页面无 fiberhome 字样
     if 80 in ports:
         try:

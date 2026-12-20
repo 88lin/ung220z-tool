@@ -126,6 +126,25 @@ def parse_result(text):
     return m.group(1) if m else None
 
 
+def probe(ip, timeout=5):
+    """轻量判定是否真的是 HSAN webcmcc（只发一次 web_gen_dh_key.cgi）。
+
+    仅凭首页出现 boaform/webcmcc 字样会误判（如星网锐捷 SG350HXV3，
+    issue #66）：这些字样可能只是页面里的脚本引用。真正的 HSAN 会在
+    web_gen_dh_key.cgi 返回 data.auc_private（32~128 位十六进制）。
+    """
+    try:
+        cli = Client(ip, timeout)
+        body = cgi_body("/boaform/web_gen_dh_key")
+        body["web_dh_pub"] = ""
+        raw = cli.post("/boaform/web_gen_dh_key.cgi", body)
+        data = (json.loads(raw) or {}).get("data") or {}
+        key = str(data.get("auc_private") or "")
+        return bool(re.fullmatch(r"[0-9a-fA-F]{32,128}", key))
+    except Exception:
+        return False
+
+
 # --------------------------------------------------------------------------
 # 核心: 读取并解密账号口令
 # --------------------------------------------------------------------------
