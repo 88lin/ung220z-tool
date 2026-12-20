@@ -52,7 +52,7 @@ def password_digest(pw):
     return hashlib.sha256(pw.encode("utf-8")).hexdigest()
 
 
-def _walk_values(obj, key_hint=("user", "account", "ppp", "name")):
+def _walk_values(obj, key_hint=("user", "account", "ppp")):
     """递归找出键名含提示词的非空字符串值，返回 [(键路径, 值)]。"""
     out = []
 
@@ -124,6 +124,8 @@ class CuAjax:
             log("WARN", "do_login 异常：%s" % e)
             return "bad"
         res = _parse_json(body)
+        if not isinstance(res, dict):
+            res = {}
         ok = (st == 200 and str(res.get("result", "")) in ("1", "true", "True")) \
             or "sessionid" in res
         if ok:

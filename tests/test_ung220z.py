@@ -62,7 +62,8 @@ class RunHuaweiTests(unittest.TestCase):
                 return None
 
         args = types.SimpleNamespace(user=None, password=None, try_defaults=True)
-        with patch.object(huawei, "HuaweiWeb", Fake):
+        with patch.object(huawei, "HuaweiWeb", Fake), \
+             patch.object(ung220z, "_huawei_native_port", return_value=80):
             rc = ung220z.run_huawei("192.0.2.1", args)
 
         self.assertEqual(rc, 4)
@@ -72,3 +73,44 @@ class RunHuaweiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HuaweiNativePortTests(unittest.TestCase):
+    """issue #64：e8-c 原生界面在 8080，80 只是电信 LuCI 门户。"""
+
+    def test_returns_8080_only_with_hex_token_and_luci_portal(self):
+        with patch.object(ung220z, "probe_port", return_value=True), \
+             patch.object(ung220z, "http_post",
+                          return_value=(200, "4f1e900a" * 5)):
+            self.assertEqual(ung220z._huawei_native_port("192.0.2.1"), 8080)
+
+    def test_returns_80_when_8080_closed(self):
+        with patch.object(ung220z, "probe_port", return_value=False):
+            self.assertEqual(ung220z._huawei_native_port("192.0.2.1"), 80)
+
+    def test_returns_80_when_token_endpoint_not_hex(self):
+        with patch.object(ung220z, "probe_port", return_value=True), \
+             patch.object(ung220z, "http_post", return_value=(404, "not found")):
+            self.assertEqual(ung220z._huawei_native_port("192.0.2.1"), 80)
+
+
+class DetectFamilyTests(unittest.TestCase):
+    def test_sha256_login_is_flagged(self):
+        with patch.object(ung220z, "probe_port",
+                          side_effect=lambda ip, p, t=8: p == 80), \
+             patch.object(ung220z, "http_get",
+                          return_value="getpage.gch sha256.min.js"):
+            fam, detail = ung220z.detect_family("192.0.2.1")
+        self.assertEqual(fam, "zte")
+        self.assertIn("SHA256", detail)
+
+    def test_cu_ajax_family(self):
+        with patch.object(ung220z, "probe_port",
+                          side_effect=lambda ip, p, t=8: p == 80), \
+             patch.object(ung220z, "http_get",
+                          return_value="<html>中国联通智能网关</html>"), \
+             patch("ontkit.fiberhome_cu.probe_ajax",
+                   return_value=(True, "HG6142A-C", "S1")):
+            fam, detail = ung220z.detect_family("192.0.2.1")
+        self.assertEqual(fam, "fiberhome_cu")
+        self.assertIn("HG6142A-C", detail)

@@ -109,7 +109,9 @@ def cmd_probe(a):
 
     family = "unknown"
     # 烽火的页面特征比「8080 上有 JSON 服务」这类弱信号可靠，优先判烽火
-    if any("fiberhome" in v for v in verdict):
+    if "fiberhome-cu" in verdict:
+        family = "fiberhome_cu"      # 注意：不能用子串匹配，否则会被算成 fiberhome
+    elif any("fiberhome" in v for v in verdict):
         family = "fiberhome"
     elif any("zte" in v for v in verdict):
         family = "zte"
@@ -118,6 +120,26 @@ def cmd_probe(a):
     elif any("hsan" in v for v in verdict):
         family = "hsan"
     log("INFO", "判定家族：%s" % family)
+
+    _e8c_cache = {}
+
+    def _e8c_token():
+        """8080 是否为华为 e8-c 原生界面（/asp/GetRandCount.asp 返回十六进制 token）。"""
+        if "v" in _e8c_cache:
+            return _e8c_cache["v"]
+        hit = False
+        if 8080 in found:
+            try:
+                from . import huawei
+                hw = huawei.HuaweiWeb(a.host, 8080)
+                body, st = hw.http.post("/asp/GetRandCount.asp", b"")
+                tok = re.sub(r"\s+", "", (body or "").lstrip("\ufeff"))
+                hit = st == 200 and bool(re.fullmatch(r"[0-9A-Fa-f]{8,256}", tok or ""))
+            except Exception:
+                hit = False
+        _e8c_cache["v"] = hit
+        return hit
+
     if "hsan" in verdict:
         log("HINT", "九联 HSAN webcmcc：")
         log("HINT", "  python3 ung953h1.py -i %s" % a.host)
@@ -128,23 +150,16 @@ def cmd_probe(a):
         return 0
     if "luci" in verdict:
         # 80 是电信门户壳时，8080 可能是华为 e8-c（issue #64）
-        e8c = False
-        if 8080 in found:
-            try:
-                from . import huawei
-                hw = huawei.HuaweiWeb(a.host, 8080)
-                body, st = hw.http.post("/asp/GetRandCount.asp", b"")
-                tok = re.sub(r"\s+", "", (body or "").lstrip("\ufeff"))
-                if st == 200 and re.fullmatch(r"[0-9A-Fa-f]{8,256}", tok or ""):
-                    e8c = True
-            except Exception:
-                pass
-        if e8c:
+        if _e8c_token():
             log("HINT", "80 是电信门户壳，8080 是华为 e8-c 原生界面（issue #64）：")
             log("HINT", "  python3 -m ontkit huawei -H %s -p 8080 -u useradmin" % a.host)
         else:
             log("HINT", "这是电信天翼网关的 LuCI 界面，中兴原生界面通常在 :8080：")
             log("HINT", "  python3 -m ontkit zte -H %s -p 8080 -u useradmin" % a.host)
+        return 0
+    if family == "huawei" and _e8c_token():
+        log("HINT", "华为 e8-c 原生界面在 8080（issue #64）：")
+        log("HINT", "  python3 -m ontkit huawei -H %s -p 8080 -u useradmin" % a.host)
         return 0
     if "zte(mini)" in verdict and family == "unknown":
         log("WARN", "中兴 Mini web server 但没有 .gch 特征，可能是不带 telnet.gch 的定制固件")

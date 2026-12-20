@@ -722,13 +722,33 @@ def run_fiberhome_cu(ip, a):
     return 0
 
 
+def _huawei_native_port(ip, timeout=8):
+    """华为 e8-c 平台（issue #64）：80 是电信 LuCI 门户，原生界面在 8080。
+
+    仅当 8080 的 /asp/GetRandCount.asp 返回十六进制 token 时才认为 8080 是华为。
+    """
+    if not probe_port(ip, 8080, timeout):
+        return 80
+    try:
+        st, body = http_post("http://%s:8080/asp/GetRandCount.asp" % ip, "", timeout=timeout)
+        tok = re.sub(r"\s+", "", (body or "").lstrip("\ufeff"))
+        if st == 200 and re.fullmatch(r"[0-9A-Fa-f]{8,256}", tok or ""):
+            return 8080
+    except Exception:
+        pass
+    return 80
+
+
 def run_huawei(ip, a):
     try:
         from ontkit import huawei
     except ImportError:
         log("WARN", "缺少 ontkit 目录，无法处理华为设备")
         return 8
-    w = huawei.HuaweiWeb(ip)
+    port = _huawei_native_port(ip, getattr(a, "timeout", 8))
+    if port == 8080:
+        log("INFO", "80 是电信门户壳，使用 8080 的华为原生界面（issue #64）")
+    w = huawei.HuaweiWeb(ip, port)
 
     # 华为分支原先不提示账号，直接尝试默认口令；现在改为与中兴分支一致：
     # 先问账号密码，未明确授权时绝不猜默认口令（3 次失败即锁定）。
@@ -777,7 +797,8 @@ def run_huawei(ip, a):
         got = w.try_default_accounts()
     if got:
         log("DATA", "可用账号 %s / %s（入口 %s）" % got)
-        log("HINT", "只读审计：python3 -m ontkit huawei -H %s -u %s -P '密码' --audit" % (ip, user))
+        log("HINT", "只读审计：python3 -m ontkit huawei -H %s%s -u %s -P '密码' --audit"
+            % (ip, " -p 8080" if port == 8080 else "", user))
         return 0
     log("WARN", "华为流程未成功；联通定制版请试 http://%s/cu.html" % ip)
     log("HINT", "默认口令不会自动尝试（设备通常 3 次失败即锁定）；确需尝试请加 --try-defaults")
